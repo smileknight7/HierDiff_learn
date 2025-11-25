@@ -1,3 +1,6 @@
+# 连续标准化流框架 FFJORD 的实现
+
+
 import itertools
 
 import numpy as np

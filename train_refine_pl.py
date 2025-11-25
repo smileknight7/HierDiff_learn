@@ -1,3 +1,5 @@
+#这里还有第三阶段基于原子级的优化
+
 import argparse
 import logging
 import os
@@ -54,10 +56,10 @@ cfg = edict({
 class GEOM_data_module(LightningDataModule):
     def __init__(self):
         super().__init__()
-        with open(cfg.dataset.vocab_path, "r") as f:
+        with open(cfg.dataset.vocab_path, "r") as f:                # dataset/vocab.txt
             vocab = [x.strip() for x in f.readlines()]
 
-        if cfg.dataset.node_coarse_type == 'prop':
+        if cfg.dataset.node_coarse_type == 'prop':                  # prop
             cfg.dataset.vocab_fp_path = cfg.dataset.vocab_fp_path_prop
             cfg.dataset.dataset.int_feature_size = 5
             cfg.dataset.dataset.num_continutes_feature = 3

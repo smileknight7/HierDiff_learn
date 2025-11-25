@@ -1,3 +1,4 @@
+#细粒度微调训练入口
 import argparse
 import logging
 import os
@@ -33,7 +34,7 @@ parser.add_argument('--config_path',
 args = parser.parse_args()
 
 
-cfg = edict({
+cfg = edict({                                                           #这里采用的是硬编码的方式来确定不同脚本使用什么样的配置文件
     'dataset':
     yaml.load(open(join(args.config_path, 'dataset/denoise.yaml')),
             Loader=Loader),
@@ -50,14 +51,17 @@ cfg = edict({
             Loader=Loader)
     })
 
+
+
+#加载数据集部分
 class GEOM_data_module(LightningDataModule):
     def __init__(self):
         super().__init__()
-        with open(cfg.dataset.vocab_path, "r") as f:
+        with open(cfg.dataset.vocab_path, "r") as f:                # dataset/vocab.txt    啊这个也是有做词汇表的
             vocab = [x.strip() for x in f.readlines()]
 
-        if cfg.dataset.node_coarse_type == 'prop':
-            cfg.dataset.vocab_fp_path = cfg.dataset.vocab_fp_path_prop
+        if cfg.dataset.node_coarse_type == 'prop':                  # prop 默认使用这个
+            cfg.dataset.vocab_fp_path = cfg.dataset.vocab_fp_path_prop          # dataset/vocab_blur_fps_updated.csv
             cfg.dataset.dataset.int_feature_size = 5
             cfg.dataset.dataset.num_continutes_feature = 3
         elif cfg.dataset.node_coarse_type == 'elem':
@@ -67,7 +71,7 @@ class GEOM_data_module(LightningDataModule):
 
         vocab = Vocab(vocab, fp_df=pd.read_csv(cfg.dataset.vocab_fp_path, index_col=0))
         whole_dataset = dataset.mol_Tree_pos(cfg.dataset.dataset, dataname='GEOM_drug', vocab=vocab)
-        torch.manual_seed(2022)
+        torch.manual_seed(2022)             # cfg.dataset = dataset/denoise.yaml    在导入数据前不能对数据有随机化操作
         train_size, valid_size = int(len(whole_dataset) * 0.8), int(len(whole_dataset) * 0.1)
         test_size = len(whole_dataset) - train_size - valid_size
         dataset_list = torch.utils.data.random_split(whole_dataset, [train_size, valid_size, test_size])
@@ -81,9 +85,9 @@ class GEOM_data_module(LightningDataModule):
 
 
 
-tb_logger = TensorBoardLogger(cfg.trainer.default_root_dir, name='debug')
+tb_logger = TensorBoardLogger(cfg.trainer.default_root_dir, name='debug')       # pl_log/refine
 trainer = Trainer(**cfg.trainer, logger=tb_logger, callbacks=[EarlyStopping(monitor="valid_all_accuracy", mode="max")])
-model = EdgeDenoise(cfg)
+model = EdgeDenoise(cfg)                            #这里就是将模型用cfg进行实例化了
 
 trainer.fit(model, GEOM_data_module())
 

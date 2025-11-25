@@ -1,8 +1,13 @@
+# 粗粒度diffuison 模型
+# 现在看的是针对geom数据集
+# model ---> train.fit
+
+
 import logging
 import os
 # from dataset.qm9.utils import prepare_context
 import math
-from distutils.debug import DEBUG
+from distutils.debug import DEBUG                           #distutils 这个是早期的一个比较重要的包，现在已经弃用了（主要作用是将脚本打包成python包的形式）
 from typing import Dict
 
 
@@ -39,13 +44,13 @@ class DiffusionQM9(pl.LightningModule):
         self.cwd = '../../../../../../'
         self.cfg = cfg
         self.save_hyperparameters() # type: dict
-        self.pocket = cfg.pocket
+        self.pocket = cfg.pocket                                        #  False
         
-        self.node_coarse_type = cfg["node_coarse_type"]
-        if self.node_coarse_type == "prop":
+        self.node_coarse_type = cfg["node_coarse_type"]                 #  prop
+        if self.node_coarse_type == "prop":                             #  粗粒度维度数类别
             self.in_node_nf = 8
             cfg.dynamics["in_node_nf"] = self.in_node_nf
-        elif self.node_coarse_type == "elem":
+        elif self.node_coarse_type == "elem":                           #  这个是仅使用元素级别少量特征
             self.in_node_nf = 3
             cfg.dynamics["in_node_nf"] = self.in_node_nf
         else:
@@ -53,23 +58,23 @@ class DiffusionQM9(pl.LightningModule):
         
 
         if self.pocket:
-            self.pocket_embed = nn.Embedding(21, self.in_node_nf)
+            self.pocket_embed = nn.Embedding(21, self.in_node_nf)       # 将氨基酸维度映射到self.in_node_nf维度
         #loss function here need to be disentangled
 
         #dequantizer
         
-        assert cfg.loss_type in {'vlb', 'l2'}
+        assert cfg.loss_type in {'vlb', 'l2'}                           # vlb
         self.loss_type = cfg.loss_type
-        self.include_charges = cfg.include_charges
-        if cfg.noise_schedule == 'learned':
+        self.include_charges = cfg.include_charges                      # True
+        if cfg.noise_schedule == 'learned':                             # learned
             assert cfg.loss_type == 'vlb', 'A noise schedule can only be learned' \
                                        ' with a vlb objective.'
 
         # Only supported parametrization.
         assert cfg.parametrization == 'eps'
 
-        if cfg.noise_schedule == 'learned':
-            self.gamma = GammaNetwork()
+        if cfg.noise_schedule == 'learned':                             #  默认使用learned  噪音调度器设置（噪音部分分为可学习噪音和不可学习噪音）
+            self.gamma = GammaNetwork()                                 # 返回的是一个关于时间的噪声函数
         else:
             self.gamma = PredefinedNoiseSchedule(**cfg.pre_noise)
         
@@ -78,7 +83,7 @@ class DiffusionQM9(pl.LightningModule):
         else:
             self.remove_h = False
         
-        self.hcontinous = cfg.hcontinous
+        self.hcontinous = cfg.hcontinous                                # true
 
 
         #self.dataset_info = get_dataset_info("qm9",remove_h=self.remove_h)
@@ -86,52 +91,54 @@ class DiffusionQM9(pl.LightningModule):
 
 
 
-        if cfg.dynamics.condition_time:
-            cfg.dynamics["in_node_nf"] += 1
+        if cfg.dynamics.condition_time:                                 # true
+            cfg.dynamics["in_node_nf"] += 1                             # 如果使用显式时间步就加一个特征维度
         else:
             print('Warning: dynamics model is _not_ conditioned on time.')
             self.in_node_nf =  self.in_node_nf
         # The network that will predict the denoising.
-        self.dynamics = EGNN_dynamics_QM9(**cfg.dynamics)
+        self.dynamics = EGNN_dynamics_QM9(**cfg.dynamics)               # 实例化的时候要配置类参数              
         #print("dynamics done")
-        self.n_dims = cfg.dynamics.n_dims
-        self.num_classes = self.in_node_nf - self.include_charges
+        self.n_dims = cfg.dynamics.n_dims                               # 3
+        self.num_classes = self.in_node_nf - self.include_charges       # 7 这里是判断类别参数，因为电荷参数是连续值所以要减掉
 
         self.T = cfg.timesteps
-        self.parametrization = cfg.parametrization
+        self.parametrization = cfg.parametrization                      # eps
 
-        self.norm_values = cfg.norm_values
-        self.norm_biases = cfg.norm_biases
+        self.norm_values = cfg.norm_values                              # [1., 1., 1.]  缩放因子
+        self.norm_biases = cfg.norm_biases                              # [null,0.,0.]  偏移量     null代表空值
         #print("we here")
-        self.register_buffer('buffer', torch.zeros(1))
+        self.register_buffer('buffer', torch.zeros(1))                  # 注册一个buffer，主要是为了保存一些不需要梯度更新的参数
 
         if cfg.noise_schedule != 'learned':
             self.check_issues_norm_values()
         
-        self.data_augmentation = cfg.data_augmentation 
+        self.data_augmentation = cfg.data_augmentation                  # False
         
 
-        histogram = yaml.load(open(os.path.join(self.cwd, cfg.analyze)), Loader=Loader)
-        self.nodes_dist = DistributionNodes(histogram=histogram)
+        histogram = yaml.load(open(os.path.join(self.cwd, cfg.analyze)), Loader=Loader)     # analyze = conf/analyze/GEOM.yaml
+        self.nodes_dist = DistributionNodes(histogram=histogram)                            # 这个analyze好像是个键值对
 
         # print("here")
     
-    def check_issues_norm_values(self, num_stdevs=8):
+
+# 这里定义的两个参数都是针对特征维度设置的，不需要考虑batch和节点维度
+    def check_issues_norm_values(self, num_stdevs=8):                   # 这里设置噪音的方式有点diffdock的意思，不过那个使用的是ddpm这种形式，再设置了采样和噪音之间的关系，这里是直接用信噪比构建了信息-噪音之间的关系
         zeros = torch.zeros((1, 1))
         gamma_0 = self.gamma(zeros)
         sigma_0 = self.sigma(gamma_0, target_tensor=zeros).item()
 
         # Checked if 1 / norm_value is still larger than 10 * standard
         # deviation.
-        max_norm_value = max(self.norm_values[1], self.norm_values[2])
+        max_norm_value = max(self.norm_values[1], self.norm_values[2])  # [1., 1., 1.]  
 
-        if sigma_0 * num_stdevs > 1. / max_norm_value:
-            raise ValueError(
+        if sigma_0 * num_stdevs > 1. / max_norm_value:                  # 这个和高斯噪声的分布有关（±1σ---->N(0,1)标准正态分布的的覆盖范围是68%）
+            raise ValueError(                                           # 这里是约束噪声最大值
                 f'Value for normalization value {max_norm_value} probably too '
                 f'large with sigma_0 {sigma_0:.5f} and '
                 f'1 / norm_value = {1. / max_norm_value}')
     
-    
+#调用EGNN进行去噪
     def phi(self, x, t, node_mask, edge_mask, context, mol_shape=None):
         net_out = self.dynamics._forward(t, x, node_mask, edge_mask, context, mol_shape)
 
@@ -142,12 +149,14 @@ class DiffusionQM9(pl.LightningModule):
         Inflates the batch array (array) with only a single axis (i.e. shape = (batch_size,), or possibly more empty
         axes (i.e. shape (batch_size, 1, ..., 1)) to match the target shape.
         """
-        target_shape = (array.size(0),) + (1,) * (len(target.size()) - 1)
-        return array.view(target_shape)
-
+        target_shape = (array.size(0),) + (1,) * (len(target.size()) - 1)    # ---->tuple乘法  (1,)复制len(target.size()) - 1次
+        return array.view(target_shape)                                      # view()函数返回一个新的张量，和原张量共享内存，但是形状不同
+                                                                                        # 将噪音广播到带有batch的张量中去
     def sigma(self, gamma, target_tensor):
         """Computes sigma given gamma."""
         return self.inflate_batch_array(torch.sqrt(torch.sigmoid(gamma)), target_tensor)
+
+
 
     def alpha(self, gamma, target_tensor):
         """Computes alpha given gamma."""
@@ -203,6 +212,8 @@ class DiffusionQM9(pl.LightningModule):
 
         return sigma2_t_given_s, sigma_t_given_s, alpha_t_given_s
 
+
+# 计算终点隐变量和标准正态先验分布之间的KL散度（检测noise_schedule是否有问题）
     def kl_prior(self, xh, node_mask):
         """Computes the KL between q(z1 | x) and the prior p(z1) = Normal(0, 1).
 
@@ -237,7 +248,7 @@ class DiffusionQM9(pl.LightningModule):
         """Commputes x_pred, i.e. the most likely prediction of x."""
         if self.parametrization == 'x':
             x_pred = net_out
-        elif self.parametrization == 'eps':
+        elif self.parametrization == 'eps':                             # 默认使用这个eps
             sigma_t = self.sigma(gamma_t, target_tensor=net_out)
             alpha_t = self.alpha(gamma_t, target_tensor=net_out)
             eps_t = net_out
@@ -257,13 +268,15 @@ class DiffusionQM9(pl.LightningModule):
             error = sum_except_batch((eps - eps_t) ** 2)
         return error
 
+
+# 构建多维高斯分布的常数项
     def log_constants_p_x_given_z0(self, x, node_mask):
         """Computes p(x|z0)./ which will not be used in dequantizer data"""
         batch_size = x.size(0)
 
-        n_nodes = node_mask.squeeze(2).sum(1)  # N has shape [B]
+        n_nodes = node_mask.squeeze(2).sum(1)                   # N has shape [B]
         assert n_nodes.size() == (batch_size,)
-        degrees_of_freedom_x = (n_nodes - 1) * self.n_dims
+        degrees_of_freedom_x = (n_nodes - 1) * self.n_dims      # 这里是减少一个原子的自由度（因为定义了一个中心原子？）
 
         zeros = torch.zeros((x.size(0), 1), device=x.device)
         gamma_0 = self.gamma(zeros)
@@ -272,7 +285,9 @@ class DiffusionQM9(pl.LightningModule):
         log_sigma_x = 0.5 * gamma_0.view(batch_size)
 
         return degrees_of_freedom_x * (- log_sigma_x - 0.5 * np.log(2 * np.pi))
-    
+
+
+
     def log_constants_p_h_given_z0(self, h, node_mask):
         """Computes p(h|z0)./ which will be only used for blur generation"""
         batch_size = h.size(0)
@@ -343,10 +358,12 @@ class DiffusionQM9(pl.LightningModule):
              zs[:, :, self.n_dims:]], dim=2
         )
         return torch.cat([zs, zt[:, mol_shape:]], dim=1)
-    
+
+
+#推理采样过程
     @torch.no_grad()
     def sample(self, num_samples, device, context=None, pocket_cond=None):
-        sample_n = self.nodes_dist.sample(num_samples)
+        sample_n = self.nodes_dist.sample(num_samples)          # 从ligand片段分布直方图采样出片段数量
         node_mask = torch.zeros([num_samples, max(sample_n), 1])
         if context is not None:
             context = torch.zeros([num_samples, max(sample_n), 1]).to(device) + context#only for global context
@@ -370,7 +387,7 @@ class DiffusionQM9(pl.LightningModule):
             edge_mask_concat[:, :max(sample_n), :max(sample_n)] = edge_mask
             edge_mask_concat[:, max(sample_n):, max(sample_n):] = pocket_edge_mask
 
-        mol_shape = max(sample_n)
+        mol_shape = max(sample_n)           # mol_shape表示采样的ligand原子数
 
         for s in reversed(range(0, self.T)):
             s_array = torch.full((num_samples, 1), fill_value=s, device=z.device)
@@ -442,24 +459,27 @@ class DiffusionQM9(pl.LightningModule):
         return mu + sigma * eps
 
 
+                                        
+
+#这里好像就是对pos和离散特征加了点噪声拼接了
     def sample_combined_position_feature_noise(self, n_samples, n_nodes, node_mask):
         """
         Samples mean-centered normal noise for z_x, and standard normal noise for z_h.
         """
         z_x = sample_center_gravity_zero_gaussian_with_mask(
-            size=(n_samples, n_nodes, self.n_dims), device=node_mask.device,
+            size=(n_samples, n_nodes, self.n_dims), device=node_mask.device,                # self.n_dim=3
             node_mask=node_mask)
         z_h = sample_gaussian_with_mask(
-            size=(n_samples, n_nodes, self.in_node_nf), device=node_mask.device,
+            size=(n_samples, n_nodes, self.in_node_nf), device=node_mask.device,            # self.in_node_nf=8
             node_mask=node_mask)
         z = torch.cat([z_x, z_h], dim=2)
         return z
 
 
-
+#计算高斯分布的非常数部分的对数似然，连续部分使用-1/2 * error，离散部分使用正态CDF差得到概率密度再取log
     def log_pxh_given_z0_without_constants(
             self, x, h, z_t, gamma_0, eps, net_out, node_mask, epsilon=1e-10):
-        if self.node_coarse_type == 'prop':
+        if self.node_coarse_type == 'prop':                     # prop
             int_nf = 5
             cont_nf = 3
         elif self.node_coarse_type == 'elem':
@@ -468,13 +488,13 @@ class DiffusionQM9(pl.LightningModule):
 
         z_h_int = z_t[:, :, self.n_dims: self.n_dims + int_nf]
 
-        # Take only part over x.
+        # Take only part over x.                            # pos
         eps_x = eps[:, :, :self.n_dims]
         net_x = net_out[:, :, :self.n_dims]
 
-        #the part over continues h
+        #the part over continues h                          # h
         eps_h = eps[:, :, self.n_dims + int_nf: self.n_dims + int_nf + cont_nf]
-        net_h = net_out[:, :, :self.n_dims + int_nf: self.n_dims + int_nf + cont_nf]
+        net_h = net_out[:, :, self.n_dims + int_nf: self.n_dims + int_nf + cont_nf]
 
         # Compute sigma_0 and rescale to the integer scale of the data.
         sigma_0 = self.sigma(gamma_0, target_tensor=z_t)
@@ -486,8 +506,8 @@ class DiffusionQM9(pl.LightningModule):
         log_p_h_given_z_without_constants = -0.5 * self.compute_error(net_h, gamma_0, eps_h)
 
         
-        # Compute delta indicator masks.
-        h_integer = torch.round(h[:, :, :int_nf] * self.norm_values[2] + self.norm_biases[2]).long()#h all interger features
+        # Compute delta indicator masks.  原始的类别概率
+        h_integer = torch.round(h[:, :, :int_nf] * self.norm_values[2] + self.norm_biases[2]).long()#h all interger features   通过这种方式（乘上 norm_values[2] 再加 norm_biases[2] → 恢复到原始整数尺度）
         
 
         estimated_h_integer = z_h_int * self.norm_values[2] + self.norm_biases[2]
@@ -501,7 +521,7 @@ class DiffusionQM9(pl.LightningModule):
         cdf_standard_gaussian((h_integer_centered + 0.5) / sigma_0_int)
         - cdf_standard_gaussian((h_integer_centered - 0.5) / sigma_0_int)
         + epsilon)
-        log_ph_integer = sum_except_batch(log_ph_integer * node_mask)
+        log_ph_integer = sum_except_batch(log_ph_integer * node_mask)               # 这里这个值是对batch内所有节点进行了求和
         
         '''
         #code for catgorical h---results: loss do not converge
@@ -527,11 +547,14 @@ class DiffusionQM9(pl.LightningModule):
         #return log_p_x_given_z_without_constants
 
 
-    def compute_loss(self, x, h, node_mask, edge_mask, context, t0_always, mol_shape=None):
+
+
+#计算损失
+    def compute_loss(self, x, h, node_mask, edge_mask, context, t0_always, mol_shape=None):   # 训练过程中 t0_always = false
         """Computes an estimator for the variational lower bound, or the simple loss (MSE)."""
 
         # This part is about whether to include loss term 0 always.
-        if t0_always:
+        if t0_always:                                                   # false     
             # loss_term_0 will be computed separately.
             # estimator = loss_0 + loss_t,  where t ~ U({1, ..., T})
             lowest_t = 1
@@ -540,23 +563,23 @@ class DiffusionQM9(pl.LightningModule):
             lowest_t = 0
         
         # Sample a timestep t.
-        t_int = torch.randint(
+        t_int = torch.randint(                                          # self.T=timesteps      #这里的t_int是一个大小为B的数组
             lowest_t, self.T + 1, size=(x.size(0), 1), device=x.device).float()
         s_int = t_int - 1
         t_is_zero = (t_int == 0).float()  # Important to compute log p(x | z0).
 
         # Normalize t to [0, 1]. Note that the negative
         # step of s will never be used, since then p(x | z0) is computed.
-        s = s_int / self.T
+        s = s_int / self.T                                               # 上一个时间步
         t = t_int / self.T
 
         if mol_shape is None:
             mol_shape = x.size(1)
-        x, x_fix = x[:, :mol_shape], x[:, mol_shape:]
+        x, x_fix = x[:, :mol_shape], x[:, mol_shape:]                    # 后面的x_fix是空值（无pocket时）
         h, h_fix = h[:, :mol_shape], h[:, mol_shape:]
         node_mask, node_mask_fix = node_mask[:, :mol_shape], node_mask[:, mol_shape:]
         # Compute gamma_s and gamma_t via the network.
-        gamma_s = self.inflate_batch_array(self.gamma(s), x)
+        gamma_s = self.inflate_batch_array(self.gamma(s), x)            # 将噪音拓展
         gamma_t = self.inflate_batch_array(self.gamma(t), x)
 
         # Compute alpha_t and sigma_t from gamma.
@@ -564,42 +587,46 @@ class DiffusionQM9(pl.LightningModule):
         sigma_t = self.sigma(gamma_t, x)
 
         # Sample zt ~ Normal(alpha_t x, sigma_t)
-        eps = self.sample_combined_position_feature_noise(
+        eps = self.sample_combined_position_feature_noise(             # eps是pos和h分别加点随机噪声之后拼接
             n_samples=x.size(0), n_nodes=x.size(1), node_mask=node_mask)
 
         #doing dequantization: using uniform dequantization
         # h, log_qh_x = dequantizer(h,node_mask,edge_mask,x)
 
 
-        xh = torch.cat([x, h], dim=2)
+        xh = torch.cat([x, h], dim=2)                          # 这里居然是将离散特征和连续特征拼在一起了
         # Sample z_t given x, h for timestep t, from q(z_t | x, h)
         # print("xh size",xh.size())
         # print("eps size",eps.size())
         # print("in_node_f",self.in_node_nf)
 
+
+# 构建了SDE-like diffusion模型
         assert_mean_zero_with_mask(x, node_mask)
-        z_t = alpha_t * xh + sigma_t * eps
+        z_t = alpha_t * xh + sigma_t * eps                              # t时间步的z状态（包含pos和离散特征）
         
-        xh_fix = torch.cat([x_fix, h_fix], dim=2)
+        xh_fix = torch.cat([x_fix, h_fix], dim=2)                       # _fix是protein的补充信息
         assert_mean_zero_with_mask(z_t[:, :, :self.n_dims], node_mask)
         z_t = torch.cat([z_t, xh_fix], dim=1)
         node_mask = torch.cat([node_mask, node_mask_fix], dim=1)
 
 
+
+# 调用去噪
         # Neural net prediction.
         net_out = self.phi(z_t, t, node_mask, edge_mask, context, mol_shape=mol_shape)
 
-        # Compute the error.
-        net_out = net_out[:, :mol_shape]
-        error = self.compute_error(net_out, gamma_t, eps)
-
-        if self.training and self.loss_type == 'l2':
-            SNR_weight = torch.ones_like(error)
-        else:
+        # Compute the error. # 噪声预测  MSE
+        net_out = net_out[:, :mol_shape]                                # 这里就是获得的pred_esp
+        error = self.compute_error(net_out, gamma_t, eps)       #计算pred_noise（模型输出的噪声和实际早哼之间的）
+      
+        if self.training and self.loss_type == 'l2':                    
+            SNR_weight = torch.ones_like(error)                   # SNR信噪比
+        else:                                                           # 使用这个 vlb
             # Compute weighting with SNR: (SNR(s-t) - 1) for epsilon parametrization.
             SNR_weight = (self.SNR(gamma_s - gamma_t) - 1).squeeze(1).squeeze(1)
-        assert error.size() == SNR_weight.size()
-        loss_t_larger_than_zero = 0.5 * SNR_weight * error
+        assert error.size() == SNR_weight.size()                
+        loss_t_larger_than_zero = 0.5 * SNR_weight * error      # 这里是使用信噪比来动态加权每个时间步的误差项
 
         # The _constants_ depending on sigma_0 from the
         # cross entropy term E_q(z0 | x) [log p(x | z0)].
@@ -615,7 +642,7 @@ class DiffusionQM9(pl.LightningModule):
         kl_prior = self.kl_prior(xh, node_mask[:, :mol_shape])
 
         # Combining the terms
-        if t0_always:
+        if t0_always:                                                   # 这里的t0_always是对扩散模型t=0时间做一个显式log-likelihood计算
             loss_t = loss_t_larger_than_zero
             num_terms = self.T  # Since t=0 is not included here.
             estimator_loss_terms = num_terms * loss_t
@@ -629,11 +656,11 @@ class DiffusionQM9(pl.LightningModule):
             # Sample z_0 given x, h for timestep t, from q(z_t | x, h)
             eps_0 = self.sample_combined_position_feature_noise(
                 n_samples=x.size(0), n_nodes=x.size(1), node_mask=node_mask[:, :mol_shape])
-            z_0 = alpha_0 * xh + sigma_0 * eps_0
+            z_0 = alpha_0 * xh + sigma_0 * eps_0            
             z_0 = torch.cat([z_0, xh_fix], dim=1)
 
             net_out = self.phi(z_0, t_zeros, node_mask, edge_mask, context, mol_shape=mol_shape)
-            net_out = net_out[:, :mol_shape]
+            net_out = net_out[:, :mol_shape]                                    # net_out这里是又将x和h拼在一起了
             node_mask = node_mask[:, :mol_shape]
 
             loss_term_0 = -self.log_pxh_given_z0_without_constants(
@@ -645,7 +672,7 @@ class DiffusionQM9(pl.LightningModule):
 
             loss = kl_prior + estimator_loss_terms + neg_log_constants + loss_term_0
 
-        else:
+        else:                                                                   # 使用这个，vlb计算loss
             # Computes the L_0 term (even if gamma_t is not actually gamma_0)
             # and this will later be selected via masking.
             loss_term_0 = -self.log_pxh_given_z0_without_constants(
@@ -666,26 +693,32 @@ class DiffusionQM9(pl.LightningModule):
             assert kl_prior.size() == neg_log_constants.size()
 
             loss = kl_prior + estimator_loss_terms + neg_log_constants
-
+        # 计算的损失项： kl_prior（确保先验的KL正则化，是一个标准噪声分布），
+        #               estimator_loss_terms（使用信噪比加权的noise差值），
+        #               neg_log_constants（非常数项的对数似然修正）， 这部分是确保理论上恢复完整的log-likelihood数值的正确性。  
         assert len(loss.shape) == 1, f'{loss.shape} has more than only batch dim.'
 
         return loss, {'t': t_int.squeeze(), 'loss_t': loss.squeeze(),
                       'error': error.squeeze()}
 
+
+
+
+#Negative Log-Likelihood（负对数似然） 通常表示对数概率损失
     def nll(self, x, h, node_mask=None, edge_mask=None, context=None, mol_shape=None):
         """
         Computes the loss (type l2 or NLL) if training. And if eval then always computes NLL.
         """
         # Normalize data, take into account volume change in x.
-        x, h, delta_log_px = self.normalize(x, h, node_mask)
+        x, h, delta_log_px = self.normalize(x, h, node_mask)            # 这里的delta_log_px是由于坐标缩放导致的log-density体积修正项
         # Reset delta_log_px if not vlb objective.
-        if self.training and self.loss_type == 'l2':
+        if self.training and self.loss_type == 'l2':                    # 这里self.training是lightning中内置的一个属性，判断当前是否在训练状态
             delta_log_px = torch.zeros_like(delta_log_px)
 
-        if self.training:
+        if self.training:                                               # 应该是使用这个
             # Only 1 forward pass when t0_always is False.
             loss, loss_dict = self.compute_loss(x, h, node_mask, edge_mask, context, t0_always=False, mol_shape=mol_shape)
-        else:
+        else:                                                           
             # Less variance in the estimator, costs two forward passes.
             loss, loss_dict = self.compute_loss(x, h, node_mask, edge_mask, context, t0_always=True, mol_shape=mol_shape)
 
@@ -694,20 +727,22 @@ class DiffusionQM9(pl.LightningModule):
         # Correct for normalization on x.
         # print("neg size",neg_log_pxh.size() )
         assert neg_log_pxh.size() == delta_log_px.size()
-        neg_log_pxh = neg_log_pxh - delta_log_px
+        neg_log_pxh = neg_log_pxh - delta_log_px                # 最后用于进行修正
 
         return neg_log_pxh
-    
+
+
+#训练部分
     def forward(self, batch):
-        x = batch['positions']
+        x = batch['positions']              # (b, n, pos)     这里就是从dataloader中取出来position这个字段
         mol_shape = None
-        if self.pocket:
+        if self.pocket:                     # false
             mol_shape = x.shape[1]
             x = torch.cat([x, batch["protein_pos"]], dim=1)
 
         
         node_mask = batch['atom_mask']
-        if self.pocket:
+        if self.pocket:                     # false
             node_mask = torch.cat([node_mask, batch["protein_feat_mask"]], dim=1)
             # print(batch['atom_mask'])
         edge_mask = batch['edge_mask']
@@ -716,7 +751,7 @@ class DiffusionQM9(pl.LightningModule):
             edge_mask_concat = torch.zeros(edge_mask.shape[0], edge_mask_shape, edge_mask_shape).type_as(edge_mask)
             edge_mask_concat[:, :mol_shape, :mol_shape] = edge_mask
             edge_mask_concat[:, mol_shape:, mol_shape:] = batch["protein_edge_mask"]
-            edge_mask = edge_mask_concat
+            edge_mask = edge_mask_concat                                # pocket条件下边mask
        
         h = batch["node_feature"]
         if self.pocket:
@@ -728,7 +763,7 @@ class DiffusionQM9(pl.LightningModule):
 
         
         #global conditioning here
-        if self.cfg.dynamics.context_node_nf > 0:
+        if self.cfg.dynamics.context_node_nf > 0:                       # 0
             context = batch['context']
         else:
             context = None
@@ -738,18 +773,24 @@ class DiffusionQM9(pl.LightningModule):
         #loss function here, and we fix the training loop.
         edge_mask = edge_mask.view(bs, n_nodes * n_nodes)
         assert_correctly_masked(x, node_mask)
-        neg_log_pxh = self.nll(x, h, node_mask, edge_mask, context=context, mol_shape=mol_shape)
+        
+        
+        neg_log_pxh = self.nll(x, h, node_mask, edge_mask, context=context, mol_shape=mol_shape)  # 无pocket时是none
         
         
         nll = neg_log_pxh
 
         # Average over batch.
-        nll = nll.mean(0)
+        nll = nll.mean(0)           #这里应该是计算跨样本的nll
 
     
 
         return {"loss":nll}
     
+
+
+
+# lightning中的训练管理部分（输出loss之类的）
     def _gather_result(self, result):
         # collect steps
         result = {
@@ -771,12 +812,12 @@ class DiffusionQM9(pl.LightningModule):
         mean_loss = out_loss.mean()
         return {'loss': mean_loss}
     
-    def training_step(self, batch, batch_idx):
+    def training_step(self, batch, batch_idx):                          # 这个是lightning调用训练的入口
         re = self.forward(batch)
-        self.log("train_loss",re["loss"],on_epoch=True,prog_bar=True)
+        self.log("train_loss",re["loss"],on_epoch=True,prog_bar=True)   # prog_bar进度条显式，on_epoch在epoch末计算平均值
         return re["loss"]
     
-    def validation_step(self, batch, batch_idx):
+    def validation_step(self, batch, batch_idx):                        # 在每个验证步骤时调用（不进行反向传播）
         re = self.forward(batch)
         return re
     
@@ -799,10 +840,14 @@ class DiffusionQM9(pl.LightningModule):
         if self.global_rank == 0:
             self.log("test/ppl", metrics["loss"], on_epoch=True)
     
+   
+   
+   
+   
     #for learning rate scheduler
 
     def _set_num_training_steps(self, scheduler_cfg):
-        if "num_training_steps" in scheduler_cfg:
+        if "num_training_steps" in scheduler_cfg:           # 这里不走这条路
             scheduler_cfg = dict(scheduler_cfg)
             if self.global_rank == 0:
                 logger.info("Computing number of training steps...")
@@ -821,7 +866,7 @@ class DiffusionQM9(pl.LightningModule):
         return scheduler_cfg
 
 
-    def num_training_steps(self) -> int:
+    def num_training_steps(self) -> int:                                    # 计算训练步数
         """Total training steps inferred from datamodule and devices."""
         if self.trainer.num_training_batches != float("inf"):
             dataset_size = self.trainer.num_training_batches
@@ -838,8 +883,8 @@ class DiffusionQM9(pl.LightningModule):
         else:
             dataset_size = int(dataset_size * self.trainer.limit_train_batches)
 
-        accelerator_connector = self.trainer._accelerator_connector
-        if accelerator_connector.use_ddp2 or accelerator_connector.use_dp:
+        accelerator_connector = self.trainer._accelerator_connector             # 检测硬件
+        if accelerator_connector.use_ddp2 or accelerator_connector.use_dp:      # 并行运算的两种形式（ddp是多进程多线程，dp是蛋进程多线程）
             effective_gpus = 1
         else:
             effective_gpus = self.trainer.devices
@@ -876,7 +921,7 @@ class DiffusionQM9(pl.LightningModule):
             self._set_num_training_steps(self.cfg.scheduler), optimizer
         )
         #scheduler = {"scheduler": scheduler, "interval": "step", "frequency": 1}
-        return [optimizer], [scheduler]
+        return [optimizer], [scheduler]                                             # 这样写是为了让lightning框架进行识别
     # def configure_optimizers(self):
     #     optimizer = instantiate(self.cfg.optim,self.parameters())
     #     return super().configure_optimizers()

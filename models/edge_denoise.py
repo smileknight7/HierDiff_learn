@@ -16,20 +16,20 @@ class Edge_denoise(nn.Module):
                     in_edge_nf=1, n_layers_full=3, n_layers_focal=3,
                     focal_loss=1, edge_loss=1, node_loss=1, perturb_loss=1, full_softmax=False):
         super(Edge_denoise, self).__init__()
-        if not full_softmax:
-            self.array_dict = pickle.load(open(array_dict, 'rb'))
+        if not full_softmax:                    # True
+            self.array_dict = pickle.load(open(array_dict, 'rb'))       # array_dict = dataset/atom_embed_dict.pkl
         else:
             self.array_dict = None
-        self.in_node_nf = in_node_nf
-        self.hidden_nf = hidden_nf
-        self.context_nf = context_nf
-        self.n_layers_full = n_layers_full
-        self.n_layers_focal = n_layers_focal
+        self.in_node_nf = in_node_nf                # 8 要看一下这里8个特征有什么
+        self.hidden_nf = hidden_nf                  # 256
+        self.context_nf = context_nf                # 0
+        self.n_layers_full = n_layers_full          # 3
+        self.n_layers_focal = n_layers_focal        # 3
         self.feature_embedding = nn.Linear(in_node_nf, self.hidden_nf)
-        self.vocab_embedding = nn.Embedding(vocab_size, self.hidden_nf)
+        self.vocab_embedding = nn.Embedding(vocab_size, self.hidden_nf)     # vocab_size =781
         #self.size_embedding = nn.Embedding(26, self.hidden_nf)
-        self.edge_embedding = nn.Linear(in_edge_nf + 1, self.hidden_nf)
-        self.node_embedding = nn.Linear(self.hidden_nf * 2, self.hidden_nf)
+        self.edge_embedding = nn.Linear(in_edge_nf + 1, self.hidden_nf)     # in_edge_nf=1
+        self.node_embedding = nn.Linear(self.hidden_nf * 2, self.hidden_nf) 
 
         for i in range(0, n_layers_full):
             self.add_module("gcl_full_%d" % i, E_GCL(self.hidden_nf, self.hidden_nf, self.hidden_nf, context_nf=context_nf, edges_in_d=hidden_nf, act_fn=nn.SiLU(), recurrent=True, attention=True, tanh=True, coords_range=30, agg='sum', coord_update=True, edge_update=True))
@@ -62,14 +62,14 @@ class Edge_denoise(nn.Module):
         h = batch['node_feat'][0]
         #size = batch['node_size']
         if self.array_dict is not None:
-            array = batch['node_array']
+            array = batch['node_array']                                 # True
         bs, n_nodes = h.shape[:2]
 
-        x = batch['node_pos']
+        x = batch['node_pos']                                           # 还要对比一下粗粒度和细粒度之间数据的区别
         x_cache = x.clone()
         predict_idx = batch['predict_idx']
         edge_search = batch['edge_search_pad']
-        edge_search_orig = batch['edge_search_pad_orig']
+        edge_search_orig = batch['edge_search_pad_orig']                # "node_feat": [feat_tensor, feat_mask] node_feat是两部分构成的
         edge_search_flat = batch['edge_search_flat']
         node_mask = batch['node_feat'][1][:, :, 0].view(bs*n_nodes, -1)
         edge_mask = batch['edge_mask'].view(bs*n_nodes*n_nodes, -1)
@@ -84,26 +84,26 @@ class Edge_denoise(nn.Module):
         if self.array_dict is not None:
             array = array.view(bs*n_nodes, -1)
         x = x.view(bs*n_nodes, -1)
-        h_f = self.feature_embedding(h[:, :self.in_node_nf])
-        h_v = self.vocab_embedding(h[:, self.in_node_nf + self.context_nf].long())
+        h_f = self.feature_embedding(h[:, :self.in_node_nf])                        # 这里是切片左闭右开
+        h_v = self.vocab_embedding(h[:, self.in_node_nf + self.context_nf].long())  # 这里是索引直接取8号特征
         if self.context_nf > 0:
-            h_c = h[:, self.in_node_nf:self.in_node_nf + self.context_nf]
+            h_c = h[:, self.in_node_nf:self.in_node_nf + self.context_nf]           # 这样处理是为了context信息始终不受影响，不进行embedding
         #h_s = self.size_embedding(size.long())
-        h = torch.cat([h_f, h_v], dim=1)
-        h = self.node_embedding(h)
+        h = torch.cat([h_f, h_v], dim=1)                                    # embedding之后进行拼接
+        h = self.node_embedding(h)                                                  # 将拼接的特征在压缩成hidden_nf维度（embedding的维度）
         if self.context_nf > 0:
             h = torch.cat([h, h_c], dim=1)
-        
 
-        val = torch.sum(batch['search_adj_matrix'].view(bs*n_nodes, n_nodes), dim=-1 ,keepdim=True)
-        edge_note = batch['search_adj_matrix'].view(bs*n_nodes*n_nodes, 1)
-        edges_full = self.get_adj_matrix(n_nodes, bs, h.device)
+                                                                                    # search_adj_matrix这个东西在粗粒度的时候有吗？
+        val = torch.sum(batch['search_adj_matrix'].view(bs*n_nodes, n_nodes), dim=-1 ,keepdim=True)  # 计算每个节点链接了多少个其他节点（度数）
+        edge_note = batch['search_adj_matrix'].view(bs*n_nodes*n_nodes, 1)          # edge_note[k] 对应的就是 edges_full[0][k] → edges_full[1][k]
+        edges_full = self.get_adj_matrix(n_nodes, bs, h.device) # 构建全连接图
         edge_attr = torch.sum((x[edges_full[0]] - x[edges_full[1]]) ** 2, dim=1, keepdim=True)
         edge_attr = torch.cat([edge_attr, edge_note], dim=1)
-        edge_feat_full = self.edge_embedding(edge_attr)
+        edge_feat_full = self.edge_embedding(edge_attr)                             # 全连接图的边特征初始化 (bs * n_nodes * n_nodes, 2)
         
 
-        #full connect FP on full graph
+        #full connect FP on full graph                        # 进行卷积图编码（对图特征）
         for i in range(0, self.n_layers_full):
             h, x, edge_feat_full = self._modules["gcl_full_%d" % i](h, edges_full, x, edge_attr=edge_feat_full, node_mask=node_mask, edge_mask=edge_mask)
         #h, x, edge_feat_full = self.egnn_full(h, x, edges_full, edge_attr=edge_feat_full, node_mask=node_mask, edge_mask=edge_mask)
@@ -111,18 +111,21 @@ class Edge_denoise(nn.Module):
         #h_cache, x_cache = h, x
         #predict the focal node
         #flat MP here
+
+# 选择要延申的节点
         max_depth = len(edge_search)
-        if max_depth > 1:
-            edges = edge_search_flat
-            edge_feat_focal = edge_feat_full[edges[0]//n_nodes, edges[0]%n_nodes, edges[1]%n_nodes, :]
+        if max_depth > 1:                                  # max_depth当前树深度  > 1时展开比较大
+            edges = edge_search_flat                       # 从全局图中取出当前的树深度部分的
+            edge_feat_focal = edge_feat_full[edges[0]//n_nodes, edges[0]%n_nodes, edges[1]%n_nodes, :]      # 从全局embedding取出目标边的embedding
             edge_feat_focal = edge_feat_focal.view(edges[0].shape[0], -1)
+            
             for i in range(0, self.n_layers_focal):
                 h, x, edge_feat_focal = self._modules['gcl_focal_%d' % i](h, edges, x, edge_attr=edge_feat_focal, node_mask=node_mask)
 
             #h, x, edge_feat_focal = self.egnn_focal(h, x, edges, edge_attr=edge_feat_focal, node_mask=node_mask)
 
-            focal_predict = self.focal_predict(torch.cat([h[focal_cand], val[focal_cand]], dim=1))
-            edges_weight = self.split_edges(edge_search_flat, n_nodes, bs)
+            focal_predict = self.focal_predict(torch.cat([h[focal_cand], val[focal_cand]], dim=1))  # 将累积节点数拼接到当前的focal_cand的h特征上
+            edges_weight = self.split_edges(edge_search_flat, n_nodes, bs)                 # 根据n_nodes和bs将global index按batch分开
             node_weight = self.split_nodes(focal_cand, n_nodes, bs)
             edges_weight = [len(e) for e in edges_weight]
             node_weight = np.cumsum([0,] + [len(n) for n in node_weight])
@@ -146,14 +149,15 @@ class Edge_denoise(nn.Module):
             focal_loss = torch.tensor(0.0).to(h.device)
             focal_accuracy = 0
 
+# 延申的节点要于树的哪个节点连接
         #predict the edge
         #h, x = h_cache, x_cache
-        circle = [[i * n_nodes, i * n_nodes] for i in range(bs)]
+        circle = [[i * n_nodes, i * n_nodes] for i in range(bs)]                                        # 这里的意思是给每个batch加一个自环的edge
         edge_search_orig = [circle] + edge_search_orig
         for depth in range(max_depth):
             edges = torch.tensor(edge_search_orig[depth]).to(h.device).T
             edge_attr = torch.sum((x[edges[0]] - x[edges[1]]) ** 2, dim=1, keepdim=True)
-            h, x = self._modules['gcl_edge'](h, edges, x, edge_attr=edge_attr, node_mask=node_mask)
+            h, x = self._modules['gcl_edge'](h, edges, x, edge_attr=edge_attr, node_mask=node_mask)     # 在搜索树上做massage passing     
         if max_depth > 0 and len(real_focal) > 0:
                 #h, x = self.egnn_edge(h, x, edges, edge_attr=edge_attr, node_mask=node_mask)
             h_focal = h[real_focal, :].unsqueeze(1).repeat(1, n_nodes, 1)
@@ -188,6 +192,8 @@ class Edge_denoise(nn.Module):
             edge_loss = torch.tensor(0.0).to(h.device)
             edge_accuracy = 0
 
+
+# 预测节点类型
         #predict the type
         #h, x = h_cache, x_cache
         h = h.view(bs*n_nodes, -1)
@@ -503,6 +509,8 @@ class Edge_denoise(nn.Module):
             bins[e[0]//n_nodes].append([e[0]%n_nodes, e[1]%n_nodes])
         return bins
 
+
+# 这个是构建子图到batch的关系
     def get_adj_matrix(self, n_nodes, batch_size, device):
         if n_nodes in self._edges_dict:
             edges_dic_b = self._edges_dict[n_nodes]
@@ -514,11 +522,11 @@ class Edge_denoise(nn.Module):
                 for batch_idx in range(batch_size):
                     for i in range(n_nodes):
                         for j in range(n_nodes):
-                            rows.append(i + batch_idx * n_nodes)
-                            cols.append(j + batch_idx * n_nodes)
-        else:
-            self._edges_dict[n_nodes] = {}
-            return self.get_adj_matrix(n_nodes, batch_size, device)
+                            rows.append(i + batch_idx * n_nodes)            # [(0,0,0,1,1,1,2,2,2....)]  这种全连接图
+                            cols.append(j + batch_idx * n_nodes)            # [(0,1,2,0,1,2,0,1,2....)]
+        else:                                                       # 最开始self._edges_dict = {}
+            self._edges_dict[n_nodes] = {}                          
+            return self.get_adj_matrix(n_nodes, batch_size, device) # 这里是添加nodes开始构建矩阵
 
         edges = [torch.LongTensor(rows).to(device), torch.LongTensor(cols).to(device)]
         return edges
@@ -542,3 +550,5 @@ def check_array_in_list(array, list_a):
         if diff == 0:
             return ind
     return all_diff.index(min(all_diff))
+
+

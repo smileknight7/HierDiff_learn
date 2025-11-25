@@ -1,3 +1,7 @@
+#细粒度优化封装类（封装edgedenoise）
+
+
+
 import imp
 import logging
 import math
@@ -13,25 +17,29 @@ from pytorch_lightning.callbacks import ModelCheckpoint
 logging.basicConfig(level=logging.DEBUG)
 logger = logging.getLogger(__name__)
 
+
+
+
 class EdgeDenoise(LightningModule):
     #this is a training lopp 
     def __init__(self,cfg: Dict[str,Any]) -> None:
         super().__init__()
-        self.cfg = cfg
+        self.cfg = cfg                                      # 在这里接受cfg并且保存作为后面使用的变量
         self.save_hyperparameters()
         #self.automatic_optimization = False
-        self.model = Edge_denoise(**cfg.model)
+        self.model = Edge_denoise(**cfg.model)              # 主要模型部分
     
     def forward(self, batch):
         res = self.model(batch)
         return res 
 
-    
+
     def training_step(self, batch,batch_idx):
         #opt = self.optimizers()
         #opt.zero_grad()
         result = self.forward(batch)
         loss = result["total_loss"]
+        print(loss)
         #self.manual_backward(loss)
         #opt.step()
         self.log('training_loss', loss, on_step=True, prog_bar=True, sync_dist=True)

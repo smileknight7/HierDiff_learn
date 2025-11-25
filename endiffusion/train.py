@@ -1,3 +1,6 @@
+# 粗粒度训练模型入口
+
+
 """
 Resume Training:
     python train.py <previous args ...> hydra.run.dir=<previous_dir>
@@ -131,9 +134,9 @@ def init_model(cfg):
 
 
 def init_data(cfg):
-    datamodule = instantiate(cfg.dataset)
-    return datamodule
-
+    datamodule = instantiate(cfg.dataset)                   # geom_blur
+    return datamodule                                       # 这里的处理逻辑是这样的，先找到launch.yaml中的dataset配置文件，
+                                                            # 使用launch的配置去覆盖dataset中的配置，然后使用dataset配置文件的内容实例化dataset
 
 def find_lr(trainer, model, datamodule):
     lr_finder = trainer.tuner.lr_find(model, datamodule=datamodule)
@@ -152,9 +155,9 @@ def sample_model(model, num_samples):
     return model.sample(num_samples)
 
 
-@hydra.main(config_path="conf", config_name="launch")
-def main(cfg: DictConfig) -> None:
-    cfg = try_resume(cfg, hard_resume=False)
+@hydra.main(config_path="conf", config_name="launch")    # 加载的config文件名字 ！！！注意这里是使用hydra管理cfg文件的
+def main(cfg: DictConfig) -> None:                       # 当前的工作目录就是在endiffusion这里 所以yaml中定义的文件位置也是从这里开始的
+    cfg = try_resume(cfg, hard_resume=False)         # dataset.geom_data.GEOM_data 指向的就是endiffusion中的子文件
     print_config(cfg)
 
     set_seed(cfg)

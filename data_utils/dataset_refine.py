@@ -10,9 +10,10 @@ import torch.nn as nn
 from rdkit.Chem import AllChem, rdMolDescriptors
 from torch.utils import data
 from torch.utils.data import DataLoader
-
-from data_utils.mol_tree import MolTree
-
+#from data_utils.mol_tree import MolTree                  
+from mol_tree import MolTree             # 这里导入这个类的原因是当时处理数据的时候是使用这个类进行处理并将数据保存为pkl文件中的tree对象
+                                                    # 所以这里需要导入这个类来解析pkl文件！！！
+                                         # 如果说是拆分成
 
 #only consider the position of the tree node (without angle and torision)
 class mol_Tree_pos(data.Dataset):
@@ -29,6 +30,10 @@ class mol_Tree_pos(data.Dataset):
         elif dataname == 'GEOM_drug':
             self.datapath_list = os.listdir(args.data_dir)
             self.vocab = vocab
+        
+        elif dataname == 'PDBbind':
+            self.datapath_list = os.listdir(args.data_dir)
+            self.vocab = vocab
         else:
             raise ValueError('dataname not supported')
         
@@ -39,6 +44,10 @@ class mol_Tree_pos(data.Dataset):
             return len(self.split)
         elif self.dataname ==  'GEOM_drug':
             return len(self.datapath_list)
+        
+        elif self.dataname == 'PDBbind':
+            return len(self.datapath_list)
+            
     
     def __getitem__(self, index):
         if self.dataname == 'crossdock':
@@ -47,6 +56,7 @@ class mol_Tree_pos(data.Dataset):
             datapath = self.datapath_list[index]
         with open(os.path.join(self.args.data_dir, datapath), 'rb') as f:
             tree = pickle.load(f)
+        
         if isinstance(tree, list):
             random.shuffle(tree)
             tree = tree[0]
@@ -164,3 +174,36 @@ def random_walk(edges, start, length):
         cur = random.choice(next_node)
         walk.append(cur)
     return walk
+
+if __name__ == "__main__":
+
+    import argparse
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--data_dir", type=str, default="data/test/protein")
+    parser.add_argument("--dataname", type=str, default="PDBbind")
+    parser.add_argument("--node_coarse_type", type=str, default="prop")
+    parser.add_argument("--batch_size", type=int, default=2)
+    args = parser.parse_args()
+
+        # 构建一个假的 split（只取前 5 个 pkl 文件）
+    pkl_list = os.listdir(args.data_dir)
+    split = list(range(min(5, len(pkl_list))))
+
+    # 假 vocab（如果你的 prop/elem 需要 vocab，可以在外面 load）
+    class Dummy:
+        fp_df = {}
+    dummy_vocab = Dummy()
+
+    dataset = mol_Tree_pos(args, dataname=args.dataname, split=split, vocab=dummy_vocab)
+    loader = DataLoader(dataset, batch_size=args.batch_size, shuffle=False, collate_fn=lambda x: PadCollate(x, args))
+
+    print(f"Dataset size = {len(dataset)}")
+    print("Testing DataLoader...")
+    for batch in loader:
+        print("\nBatch loaded!")
+        print("feature shape:", batch["feature"].shape)
+        print("pos shape:", batch["pos"].shape)
+        print("vocab shape:", batch["vocab"].shape)
+        print("edges depth:", len(batch["edges"]))
+        print("predict idx:", batch["predict_idx"])
+        break

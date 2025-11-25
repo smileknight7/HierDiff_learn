@@ -1,8 +1,11 @@
+#主配置文件，指定各个子配置文件
+
+
 defaults:
   - model: ddpmgblur
   - optim: adamw
   - scheduler: step
-  - dataset: geom_blur #
+  - dataset: geom_blur        # 加载到train.py中
   # - pipeline: generator
   - callbacks: [checkpoint, lr_monitor]
   - logging: wandb

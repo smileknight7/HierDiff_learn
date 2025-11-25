@@ -74,8 +74,9 @@ qm9_second_half = {
     # 'bond2_radius': {'H': -1000, 'C': 67, 'N': 60, 'O': 57, 'F': 59},
     # 'bond3_radius': {'H': -1000, 'C': 60, 'N': 54, 'O': 53, 'F': 53}}
 
+# 下面这个数据集包含了geom数据集的统计信息，包含了含氢原子的版本，但是感觉一些ligand的nodes数量也太大了
 
-geom_with_h = {
+geom_with_h = {  
     'name': 'geom',
     'atom_encoder': {'H': 0, 'B': 1, 'C': 2, 'N': 3, 'O': 4, 'F': 5, 'Al': 6, 'Si': 7,
     'P': 8, 'S': 9, 'Cl': 10, 'As': 11, 'Br': 12, 'I': 13, 'Hg': 14, 'Bi': 15},

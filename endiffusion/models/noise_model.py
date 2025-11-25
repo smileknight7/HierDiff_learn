@@ -1,3 +1,6 @@
+#噪音调度器
+
+
 import torch 
 import math
 
@@ -72,15 +75,15 @@ def cosine_beta_schedule(timesteps, s=0.008, raise_to_power: float = 1):
 # def softplus(x: torch.Tensor) -> torch.Tensor:
 #     return F.softplus(x)
 
-class PositiveLinear(torch.nn.Module):
+class PositiveLinear(torch.nn.Module):                              # weight始终未正数的线性层(主要用物理化学可解释的模型)
     """Linear layer with weights forced to be positive."""
 
     def __init__(self, in_features: int, out_features: int, bias: bool = True,
-                 weight_init_offset: int = -2):
+                 weight_init_offset: int = -2):                             # 这里的bias默认是True
         super(PositiveLinear, self).__init__()
         self.in_features = in_features
         self.out_features = out_features
-        self.weight = torch.nn.Parameter(
+        self.weight = torch.nn.Parameter(                                   # 这里默认设置了weight是需要训练的，但是bias可以选择训练或者是不训练
             torch.empty((out_features, in_features)))
         if bias:
             self.bias = torch.nn.Parameter(torch.empty(out_features))
@@ -93,15 +96,15 @@ class PositiveLinear(torch.nn.Module):
         torch.nn.init.kaiming_uniform_(self.weight, a=math.sqrt(5))
 
         with torch.no_grad():
-            self.weight.add_(self.weight_init_offset)
-
-        if self.bias is not None:
+            self.weight.add_(self.weight_init_offset)                         # 初始化weight要加上一个偏置（此时的no_grad是为了不将这个操作记录 .init.uniform_内部也有这个函数）
+                                                                                    # 加上这个偏移是为了让初始化的weight尽可能小
+        if self.bias is not None:                                                   # 初始化bias，但是torch中一般是会默认进行初始化的
             fan_in, _ = torch.nn.init._calculate_fan_in_and_fan_out(self.weight)
             bound = 1 / math.sqrt(fan_in) if fan_in > 0 else 0
             torch.nn.init.uniform_(self.bias, -bound, bound)
 
     def forward(self, input):
-        positive_weight = softplus(self.weight)
+        positive_weight = softplus(self.weight)                                     # 通过这种设计将weight限制为正值
         return F.linear(input, positive_weight, self.bias)
 
 
@@ -121,7 +124,7 @@ class SinusoidalPosEmb(torch.nn.Module):
         emb = torch.cat((emb.sin(), emb.cos()), dim=-1)
         return emb
     
-
+#不可学习噪音
 class PredefinedNoiseSchedule(torch.nn.Module):
     """
     Predefined noise schedule. Essentially creates a lookup array for predefined (non-learned) noise schedules.
@@ -130,7 +133,7 @@ class PredefinedNoiseSchedule(torch.nn.Module):
         super(PredefinedNoiseSchedule, self).__init__()
         self.timesteps = timesteps
 
-        if noise_schedule == 'cosine':
+        if noise_schedule == 'cosine':                          
             alphas2 = cosine_beta_schedule(timesteps)
         elif 'polynomial' in noise_schedule:
             splits = noise_schedule.split('_')
@@ -160,7 +163,10 @@ class PredefinedNoiseSchedule(torch.nn.Module):
         return self.gamma[t_int]
 
 
-class GammaNetwork(torch.nn.Module):
+
+
+# 可学习的噪音调度器   连续时间扩散模型（continuous-time diffusion models）” 的典型做法
+class GammaNetwork(torch.nn.Module):   # 这里这个网络就是用来学习一个任意形状但是必须是单调递增的γt
     """The gamma network models a monotonic increasing function. Construction as in the VDM paper."""
     def __init__(self):
         super().__init__()
@@ -181,20 +187,20 @@ class GammaNetwork(torch.nn.Module):
 
     def gamma_tilde(self, t):
         l1_t = self.l1(t)
-        return l1_t + self.l3(torch.sigmoid(self.l2(l1_t)))
+        return l1_t + self.l3(torch.sigmoid(self.l2(l1_t)))        # 这里最终实现的是一个线性增长函数L1加上了L3（激活函数L2(映射到潜空间)映射回1个数字）
 
     def forward(self, t):
         zeros, ones = torch.zeros_like(t), torch.ones_like(t)
         # Not super efficient.
-        gamma_tilde_0 = self.gamma_tilde(zeros)
+        gamma_tilde_0 = self.gamma_tilde(zeros)                     # 先用单调网络得到一个原始曲线γt
         gamma_tilde_1 = self.gamma_tilde(ones)
         gamma_tilde_t = self.gamma_tilde(t)
 
         # Normalize to [0, 1]
-        normalized_gamma = (gamma_tilde_t - gamma_tilde_0) / (
+        normalized_gamma = (gamma_tilde_t - gamma_tilde_0) / (      # 通过归一化将γt映射到[0,1]区间
                 gamma_tilde_1 - gamma_tilde_0)
 
-        # Rescale to [gamma_0, gamma_1]
-        gamma = self.gamma_0 + (self.gamma_1 - self.gamma_0) * normalized_gamma
+        # Rescale to [gamma_0, gamma_1]         ----> 将时间T映射到log-SNR 信噪比的对数上去       大的正数log-SNR------>信号占主导，几乎无噪音
+        gamma = self.gamma_0 + (self.gamma_1 - self.gamma_0) * normalized_gamma           #    小的负数log-SNR------>噪音占主导，几乎无信号   
 
         return gamma

@@ -66,15 +66,15 @@ class DistributionNodes(torch.nn.Module):
         self.n_nodes = []
         prob = []
         self.keys = {}
-        for i, nodes in enumerate(histogram):
-            self.n_nodes.append(nodes)
+        for i, nodes in enumerate(histogram):                          # histogram 应该是一个节点数和频次之间的字典
+            self.n_nodes.append(nodes)                                 # for i, nodes in enumerate(histogram): 这样取的时候，nodes取的是字典中的key
             self.keys[nodes] = i
             prob.append(histogram[nodes])
 
         prob = np.array(prob)
         prob = prob/np.sum(prob)
 
-        self.prob = torch.from_numpy(prob).float()
+        self.prob = torch.from_numpy(prob).float()                      # 构建出所有样本的节点数分布
 
         entropy = torch.sum(self.prob * torch.log(self.prob + 1e-30))
         #print("Entropy of n_nodes: H[N]", entropy.item())

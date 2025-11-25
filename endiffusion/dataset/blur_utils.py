@@ -1,3 +1,6 @@
+#粗粒度的分子树dataset构建
+
+
 import os
 import pickle
 import random
@@ -22,6 +25,11 @@ from dataset.mol_tree import MolTree
 
 # from data_utils.mol_tree import MolTree
 
+
+
+
+#这个其实就是粗粒度diffuison的dataset
+
 RESIDUE_LIST = ["ALA", "ARG", "ASN", "ASP", "CYS", "GLN", "GLU", "GLY", "HIS", "ILE", "LEU", "LYS", "MET", "PHE", "PRO", "SER", "THR", "TRP", "TYR", "VAL"]
 #only consider the position of the tree node (without angle and torision)
 class mol_Tree_pos(data.Dataset):
@@ -31,7 +39,7 @@ class mol_Tree_pos(data.Dataset):
         self.dataname = dataname
         self.mode = mode
         self.cwd = '../../../../../../../'
-        args.data_dir = os.path.join(self.cwd, args.data_dir)
+        args.data_dir = os.path.join(self.cwd, args.data_dir)           # GEOM_drugs_trees_blur_correct_adj
         self.args = args
         
         print(args)
@@ -39,7 +47,7 @@ class mol_Tree_pos(data.Dataset):
             self.split = split
             self.datapath_list = os.listdir(self.args.data_dir)
             
-        elif dataname == 'GEOM_drug':
+        elif dataname == 'GEOM_drug':                                   # GEOM_drug 默认使用这个
             self.datapath_list = os.listdir(self.args.data_dir)
 
         elif dataname == 'crossdock_cond':
@@ -49,22 +57,22 @@ class mol_Tree_pos(data.Dataset):
         else:
             raise ValueError('dataname not supported')
         self.vocab = vocab
-        self.node_coarse_type = args.node_coarse_type
+        self.node_coarse_type = args.node_coarse_type       # prop        
     
     def __len__(self):
         if self.dataname == 'crossdock':
             return len(self.split)
-        elif self.dataname ==  'GEOM_drug':
+        elif self.dataname ==  'GEOM_drug':                 # GEOM_drug
             return len(self.datapath_list)
         elif self.dataname == 'crossdock_cond':
             return len(self.datapath_list)
     
-    def __getitem__(self, index):
+    def __getitem__(self, index):   # 呃，这里的内容还要再看一下                
         if self.dataname == 'crossdock':
             datapath = self.datapath_list[self.split[index]]
             with open(os.path.join(self.args.data_dir, datapath), 'rb') as f:
                 tree = pickle.load(f)
-        elif self.dataname == 'GEOM_drug':
+        elif self.dataname == 'GEOM_drug':                          # GEOM_drug
             datapath = self.datapath_list[index]
             with open(os.path.join(self.args.data_dir, datapath), 'rb') as f:
                 tree = pickle.load(f)
@@ -73,17 +81,23 @@ class mol_Tree_pos(data.Dataset):
             with open(os.path.join(self.args.data_dir, datapath), 'rb') as f:
                 tree, protein_data = pickle.load(f)
         
+        elif self.dataname == 'PDBbind_cond':                       # PDBbind_cond
+            datapath = self.datapath_list[index]
+            with open(os.path.join(self.args.data_dir, datapath), 'rb') as f:
+                tree, protein_data = pickle.load(f)
+
+
         if isinstance(tree, list):
             random.shuffle(tree)
             tree = tree[0]
-        for node in tree.nodes:
-            if self.node_coarse_type == 'prop':
-                fp_fix = np.array(self.vocab.fp_df.loc[node.smiles])
-                contribute_TPSA = rdMolDescriptors._CalcTPSAContribs(tree.mol3D)
-                contribute_ASA = rdMolDescriptors._CalcLabuteASAContribs(tree.mol3D)
-                tpsa = sum([contribute_TPSA[i] for i in node.clique])/10
+        for node in tree.nodes:                                     # 但是这个prop前半部分应该还是算作离散特征吧
+            if self.node_coarse_type == 'prop':                     # prop   下面是对dataframe的操作
+                fp_fix = np.array(self.vocab.fp_df.loc[node.smiles])                    #self.fp_df这里使用vocab的这个属性
+                contribute_TPSA = rdMolDescriptors._CalcTPSAContribs(tree.mol3D)        # tree此时就是读取的ligand mol文件 这里是计算了每个原子的贡献
+                contribute_ASA = rdMolDescriptors._CalcLabuteASAContribs(tree.mol3D)    # ASA分子外表面可接触面积，TPSA是计算极性表面积的
+                tpsa = sum([contribute_TPSA[i] for i in node.clique])/10                # 缩放归一化
                 asa = (sum([list(contribute_ASA[0])[i] for i in node.clique]) + contribute_ASA[1])/10
-                node.fp = np.concatenate((np.array([node.hbd]), fp_fix, np.array([tpsa]), np.array([asa])))
+                node.fp = np.concatenate((np.array([node.hbd]), fp_fix, np.array([tpsa]), np.array([asa])))    #拼接tpsa, asa, hbd和fp_fix
             elif self.node_coarse_type == 'elem':
                 node.fp = fp_fix
         feature_tensor = []
@@ -91,14 +105,16 @@ class mol_Tree_pos(data.Dataset):
         for node in tree.nodes:
             #size = node.mol.GetNumHeavyAtoms()
             #feature_tensor.append(torch.cat([torch.tensor(node.fp), torch.tensor([size])]))
-            context = 0#change to any scalar property you want to condition on
+            context = 0     #change to any scalar property you want to condition on   设置上下文条件
             feature_tensor.append(torch.tensor(node.fp))
             pos_tensor.append(torch.tensor(node.pos))
         feature_tensor = torch.stack(feature_tensor)
         pos_tensor = torch.stack(pos_tensor)
         if self.dataname != "crossdock_cond":
             return {'feat': feature_tensor, 'position': pos_tensor, 'adj_matrix': tree.adj_matrix, 'context': context}
-        else:
+        
+        
+        else:                                                                           # 走crossdock_cond时按照下面的操作
             protein_feat = protein_data["residue_type"]
             protein_pos = np.array(protein_data["coord"])
             protein_feat = torch.tensor([RESIDUE_LIST.index(x) + 1 for x in protein_feat])
@@ -106,12 +122,16 @@ class mol_Tree_pos(data.Dataset):
             if protein_pos.shape[0] == 0:
                 return self.__getitem__(index + 1)#TODO replace this later with filtered data
             return {'feat': feature_tensor, 'position': pos_tensor, 'adj_matrix': tree.adj_matrix, 'context': context, 'protein_feat': protein_feat.long(), 'protein_pos': protein_pos}
-        
-def PadCollate(batch, args):
+
+
+
+#这里是用来在batch中进行pad操作的
+
+def PadCollate(batch, args):                               # dataloader在每次迭代时返回一个batch  ---->   batch的形式是dataset.__getitem__()中构建的一般是一个字典
     max_len = max([x['feat'].shape[0] for x in batch])
     max_pos = max([x['position'].shape[0] for x in batch])
-    feat_tensor = torch.zeros([len(batch), max_len, args.feature_size])
-    context_tensor = torch.zeros([len(batch), max_len, 1])
+    feat_tensor = torch.zeros([len(batch), max_len, args.feature_size])                     # feature_size = 8
+    context_tensor = torch.zeros([len(batch), max_len, 1])                       
     feat_mask = torch.zeros([feat_tensor.shape[0],feat_tensor.shape[1],1])
     pos_tensor = torch.zeros([len(batch), max_pos, 3])
     pos_mask = torch.zeros(pos_tensor.shape)
@@ -123,14 +143,20 @@ def PadCollate(batch, args):
         protein_pos_tensor = torch.zeros([len(batch), max_protein_len, 3])
         protein_feat_mask = torch.zeros([protein_feat_tensor.shape[0],protein_feat_tensor.shape[1],1])
         protein_edge_mask = torch.zeros([protein_feat_tensor.shape[0],protein_feat_tensor.shape[1],protein_feat_tensor.shape[1]])
+    
+    
+#对dataset的数据加上batch并赋值
     for i, sample in enumerate(batch):
-        feat_tensor[i, :sample['feat'].shape[0], :] = sample['feat']
+        feat_tensor[i, :sample['feat'].shape[0], :] = sample['feat']                # 这里是将feat按照索引放到后面两个维度中
         context_tensor[i, :sample['feat'].shape[0], :] = sample['context']
         feat_mask[i, :sample['feat'].shape[0], :] = 1
         pos_tensor[i, :sample['position'].shape[0], :] = sample['position']
         pos_mask[i, :sample['position'].shape[0], :] = 1
         adj_matrix_tensor[i, :sample['adj_matrix'].shape[0], :sample['adj_matrix'].shape[1]] = torch.tensor(sample['adj_matrix'])
-        adj_matrix_mask[i, :sample['adj_matrix'].shape[0], :sample['adj_matrix'].shape[1]] = 1 - torch.eye(sample['adj_matrix'].shape[0])
+        adj_matrix_mask[i, :sample['adj_matrix'].shape[0], :sample['adj_matrix'].shape[1]] = 1 - torch.eye(sample['adj_matrix'].shape[0])       # 这里是使用数学操作将对角线上的值变为0，其余位置变为1 ---->屏蔽自环的mask
+        
+        
+        
         if 'protein_feat' in sample.keys():
             protein_feat_tensor[i, :sample['protein_feat'].shape[0]] = sample['protein_feat']
             protein_pos_tensor[i, :sample['protein_pos'].shape[0], :] = sample['protein_pos']

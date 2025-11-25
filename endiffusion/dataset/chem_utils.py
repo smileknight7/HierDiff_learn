@@ -1,3 +1,5 @@
+#构建tree结构数据构建---->用于diffusion模型
+
 from collections import defaultdict
 
 import rdkit
@@ -50,7 +52,7 @@ def sanitize(mol):
 
 def copy_atom(atom):
     new_atom = Chem.Atom(atom.GetSymbol())
-    new_atom.SetFormalCharge(atom.GetFormalCharge())
+    new_atom.SetFormalCharge(atom.GetFormalCharge())        #这里是让拆分出的fragment保留原本mol的电荷和原子索引
     new_atom.SetAtomMapNum(atom.GetAtomMapNum())
     return new_atom
 
@@ -67,88 +69,93 @@ def copy_edit_mol(mol):
     return new_mol
 
 def get_clique_mol(mol, atoms):
-    smiles = Chem.MolFragmentToSmiles(mol, atoms, kekuleSmiles=True)
+    smiles = Chem.MolFragmentToSmiles(mol, atoms, kekuleSmiles=True)            # 将fragments取出来
     new_mol = Chem.MolFromSmiles(smiles, sanitize=False)
-    new_mol = copy_edit_mol(new_mol).GetMol()
+    new_mol = copy_edit_mol(new_mol).GetMol()                                   # 保留原先索引和电荷依照clique构建的片段对象
     new_mol = sanitize(new_mol) #We assume this is not None
     return new_mol
+
+
 
 def tree_decomp(mol):
     n_atoms = mol.GetNumAtoms()
     if n_atoms == 1:
         return [[0]], []
 
-    cliques = []
+    cliques = []                        # 这个取出来的是非环键    注意这里返回的是无向边
     for bond in mol.GetBonds():
         a1 = bond.GetBeginAtom().GetIdx()
         a2 = bond.GetEndAtom().GetIdx()
         if not bond.IsInRing():
             cliques.append([a1,a2])
 
-    ssr = [list(x) for x in Chem.GetSymmSSSR(mol)]
+    ssr = [list(x) for x in Chem.GetSymmSSSR(mol)]          # 取出mol中最小环的原子索引
     cliques.extend(ssr)
 
     nei_list = [[] for i in range(n_atoms)]
     for i in range(len(cliques)):
         for atom in cliques[i]:
-            nei_list[atom].append(i)
+            nei_list[atom].append(i)                        # 返回一个原子对应所属环的列表 [[0,1], [1], [2]]这种形式，第一个原子属于1和2号环
     
-    #Merge Rings with intersection > 2 atoms
+    #Merge Rings with intersection > 2 atoms                这里涉及到了环合并，邻接映射，对称剪枝的操作
     for i in range(len(cliques)):
-        if len(cliques[i]) <= 2: continue
+        if len(cliques[i]) <= 2: continue                   # 跳过非环键（之间构建的小列表）
         for atom in cliques[i]:
             for j in nei_list[atom]:
-                if i >= j or len(cliques[j]) <= 2: continue
-                inter = set(cliques[i]) & set(cliques[j])
-                if len(inter) > 2:
+                if i >= j or len(cliques[j]) <= 2: continue # 检查原子从属的除其之外其他环的大小，小于两个原子的话跳过
+                inter = set(cliques[i]) & set(cliques[j])   # i >= j 这个是防止双向检查（因为这个边是无向边，所以边索引会被保存两次）
+                if len(inter) > 2:                          # 上面的这个操作其实算是一种剪枝
                     cliques[i].extend(cliques[j])
-                    cliques[i] = list(set(cliques[i]))
-                    cliques[j] = []
+                    cliques[i] = list(set(cliques[i]))      # 如果共享原子>2就将环进行合并
+                    cliques[j] = []                         # 清空
     
-    cliques = [c for c in cliques if len(c) > 0]
-    nei_list = [[] for i in range(n_atoms)]
-    for i in range(len(cliques)):
-        for atom in cliques[i]:
-            nei_list[atom].append(i)
+    cliques = [c for c in cliques if len(c) > 0]            # 这里是清空 变成空集的环，随后重新建立映射列表  nei_list 还是表示原子对应的环归属
+    nei_list = [[] for i in range(n_atoms)]                 # 为每个原子构建一个空列表
+    for i in range(len(cliques)):                           # 外层 --->一个clique一个clique的做   这种嵌套循环就是从外层理解整体逻辑，从内层理解局部动作（外层循环一次，内层循环一遍）
+        for atom in cliques[i]:                             #
+            nei_list[atom].append(i)                        # 这里并不是依次添加而是按照atom索引添加cliques索引
     
-    #Build edges and add singleton cliques
+    #Build edges and add singleton cliques       逻辑其实不是很难就是选定一个原子，知道到其所有的聚类团，依次比较聚类团中是否有重复的原子
     edges = defaultdict(int)
     for atom in range(n_atoms):
-        if len(nei_list[atom]) <= 1: 
+        if len(nei_list[atom]) <= 1:               # 如果当前原子只属于一个团簇就跳过
             continue
-        cnei = nei_list[atom]
-        bonds = [c for c in cnei if len(cliques[c]) == 2]
-        rings = [c for c in cnei if len(cliques[c]) > 4]
-        if len(bonds) > 2 or (len(bonds) == 2 and len(cnei) > 2): #In general, if len(cnei) >= 3, a singleton should be added, but 1 bond + 2 ring is currently not dealt with.
-            cliques.append([atom])
-            c2 = len(cliques) - 1
+        cnei = nei_list[atom]                                   # 当前原子的团簇索引
+        bonds = [c for c in cnei if len(cliques[c]) == 2]       # 构建bond索引表    某个原子的关联bond --->团簇元素数量=2
+        rings = [c for c in cnei if len(cliques[c]) > 4]        # 构建ring索引表
+        if len(bonds) > 2 or (len(bonds) == 2 and len(cnei) > 2): # 情况1>两个键 或 两个键加还有环        # In general, if len(cnei) >= 3, a singleton should be added, but 1 bond + 2 ring is currently not dealt with.
+            cliques.append([atom])                                                                      # 对于复杂节点，避免出现三环结构 ---->直接取出这个原子索引（当作原子信息储存）
+            c2 = len(cliques) - 1                                                                       # 将该原子作为clique添加cliques表中
             for c1 in cnei:
-                edges[(c1,c2)] = 1
-        elif len(rings) > 2: #Multiple (n>2) complex rings
+                edges[(c1,c2)] = 1                                                                      # 这里是构建了与这个原子相关的边 value给1
+        elif len(rings) > 2: #Multiple (n>2) complex rings      # 情况2 原子共享三个环及以上
             cliques.append([atom])
-            c2 = len(cliques) - 1
+            c2 = len(cliques) - 1                                                                       # 将该原子作为clique添加cliques表
             for c1 in cnei:
                 edges[(c1,c2)] = MST_MAX_WEIGHT - 1
-        else:
-            for i in range(len(cnei)):
+        else:                                                   # 情况3 不复杂的原子归属情况
+            for i in range(len(cnei)):                                                                  # 这里的i和j相当于是重新建立关于cnei的局部索引
                 for j in range(i + 1, len(cnei)):
                     c1,c2 = cnei[i],cnei[j]
                     inter = set(cliques[c1]) & set(cliques[c2])
-                    if edges[(c1,c2)] < len(inter):
-                        edges[(c1,c2)] = len(inter) #cnei[i] < cnei[j] by construction
+                    if edges[(c1,c2)] < len(inter):             # 使用defaultdict构建的字典默认值是0
+                        edges[(c1,c2)] = len(inter) # cnei[i] < cnei[j] by construction   按照连接数目定义edge权重
 
-    edges = [u + (MST_MAX_WEIGHT-v,) for u,v in edges.items()]
-    if len(edges) == 0:
+    edges = [u + (MST_MAX_WEIGHT-v,) for u,v in edges.items()]   # MST_MAX_WEIGHT-v  这里这个是为了权重翻转
+    if len(edges) == 0:                                          # 打包 index和权重
         return cliques, edges
 
-    #Compute Maximum Spanning Tree
+    #Compute Maximum Spanning Tree                               # MST 最小生成树的计算 ---> 权重越小越重要 （但是这里的设计目标是想要权重大的更重要，所以进行了取反操作）
     row,col,data = zip(*edges)
     n_clique = len(cliques)
-    clique_graph = csr_matrix( (data,(row,col)), shape=(n_clique,n_clique) )
-    junc_tree = minimum_spanning_tree(clique_graph)
-    row,col = junc_tree.nonzero()
-    edges = [(row[i],col[i]) for i in range(len(row))]
-    return (cliques, edges)
+    clique_graph = csr_matrix( (data,(row,col)), shape=(n_clique,n_clique) )        # 这个是构建一种稀疏矩阵      在普通的GNN中使用scatter_add/index_select来进行消息聚合  构建节点bond的权重
+    junc_tree = minimum_spanning_tree(clique_graph)                                 # 这里是真正的在构建树，先对节点bond进行排序   ( A-B:1 ), ( B-C:2 ), ( C-D:3 ), ( A-C:4 ), ( B-D:5 )    排除掉( A-C:4 ), ( B-D:5 )因为添加这两个节点会使得树木出现环形
+    row,col = junc_tree.nonzero()                                                   # 返回非0元素所在索引
+    edges = [(row[i],col[i]) for i in range(len(row))]                              # 这里相当于是构建了有向边
+    return (cliques, edges)                                                         # 在所有可能连接的 clique（团簇）之间，选出唯一的、无环的、按最优边排列的连接矩阵 ----->这里取出的索引就是原来构建矩阵的索引，没有变化！！！
+#cliques  ---> 内部的元素就是具有边，或者环的节点集合  数量：新建的聚类团          将其作为新的节点
+#nei_list ---> 存储每个原子对应的环或者边的索引   数量：num_atom                 这两个列表互为反向索引
+        #cnei     ---> 选定原子的对应的环节点集合（就是nei_list的元素）          而它本身的元素表示的是一个个环
 
 def atom_equal(a1, a2):
     return a1.GetSymbol() == a2.GetSymbol() and a1.GetFormalCharge() == a2.GetFormalCharge()
@@ -374,7 +381,7 @@ if __name__ == "__main__":
     
     smiles = ["O=C1[C@@H]2C=C[C@@H](C=CC2)C1(c1ccccc1)c1ccccc1","O=C([O-])CC[C@@]12CCCC[C@]1(O)OC(=O)CC2", "ON=C1C[C@H]2CC3(C[C@@H](C1)c1ccccc12)OCCO3", "C[C@H]1CC(=O)[C@H]2[C@@]3(O)C(=O)c4cccc(O)c4[C@@H]4O[C@@]43[C@@H](O)C[C@]2(O)C1", 'Cc1cc(NC(=O)CSc2nnc3c4ccccc4n(C)c3n2)ccc1Br', 'CC(C)(C)c1ccc(C(=O)N[C@H]2CCN3CCCc4cccc2c43)cc1', "O=c1c2ccc3c(=O)n(-c4nccs4)c(=O)c4ccc(c(=O)n1-c1nccs1)c2c34", "O=C(N1CCc2c(F)ccc(F)c2C1)C1(O)Cc2ccccc2C1"]
     mol_tree = MolTree("C")
-    assert len(mol_tree.nodes) > 0
+    assert len(mol_tree.nodes) > 0                      # 走了一个示例样本
 
     def tree_test():
         for s in sys.stdin:

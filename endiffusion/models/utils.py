@@ -39,8 +39,8 @@ def remove_mean(x):
     x = x - mean
     return x
 
-
-def remove_mean_with_mask(x, node_mask, fix_size=None):
+# mask节点计算均值--->应该是所有节点的x，y，z分别取均值
+def remove_mean_with_mask(x, node_mask, fix_size=None):         # pocket -->false -----  fix_size = None
     #print(x.size(), node_mask.size())
     # x.cpu()
     # node_mask.cpu()
@@ -52,7 +52,7 @@ def remove_mean_with_mask(x, node_mask, fix_size=None):
         fix_size = x.size(1)
     N = node_mask[:, :fix_size].sum(1, keepdims=True)
     
-    mean = torch.sum(x[:, :fix_size], dim=1, keepdim=True) / N
+    mean = torch.sum(x[:, :fix_size], dim=1, keepdim=True) / N  # (b, 1, 3) keepdim=true
     x = x - mean * node_mask
     return x
 

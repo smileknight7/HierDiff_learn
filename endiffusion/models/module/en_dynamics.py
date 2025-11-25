@@ -1,3 +1,5 @@
+#粗粒度diffuison去噪器
+
 import torch
 import torch.nn as nn
 from models.layers.egnn_new import EGNN, GNN
@@ -5,15 +7,17 @@ from models.utils import remove_mean, remove_mean_with_mask
 import numpy as np
 
 
+# 项目默认使用的去噪网络是EGNN
+
 class EGNN_dynamics_QM9(nn.Module):
     def __init__(self, in_node_nf, context_node_nf,
-                 n_dims, hidden_nf=64,
+                 n_dims, hidden_nf=64,                      
                  act_fn="silu", n_layers=4, attention=False,
                  condition_time=True, tanh=False, mode='egnn_dynamics', norm_constant=0,
                  inv_sublayers=2, sin_embedding=False, normalization_factor=100, aggregation_method='sum'):
         super(EGNN_dynamics_QM9,self).__init__()
         self.mode = mode
-        if mode == 'egnn_dynamics':
+        if mode == 'egnn_dynamics':                                 # 默认使用EGNN去噪网络
             self.egnn = EGNN(
                 in_node_nf=in_node_nf + context_node_nf, in_edge_nf=1,
                 hidden_nf=hidden_nf, act_fn=act_fn,
@@ -31,14 +35,14 @@ class EGNN_dynamics_QM9(nn.Module):
 
         self.context_node_nf = context_node_nf
         # self.device = device
-        self.n_dims = n_dims
+        self.n_dims = n_dims            # 3 cfg文件中配置过了
         self._edges_dict = {}
         self.condition_time = condition_time
 
     def forward(self, t, xh, node_mask, edge_mask, context=None):
         raise NotImplementedError
 
-    def wrap_forward(self, node_mask, edge_mask, context):
+    def wrap_forward(self, node_mask, edge_mask, context):                  # 
         def fwd(time, state):
             return self._forward(time, state, node_mask, edge_mask, context)
         return fwd
@@ -47,23 +51,23 @@ class EGNN_dynamics_QM9(nn.Module):
         return self._forward
 
     def _forward(self, t, xh, node_mask, edge_mask, context, mol_shape=None):
-        bs, n_nodes, dims = xh.shape
+        bs, n_nodes, dims = xh.shape            # 这里最开始的时候使用的是 t, x, node_mask, edge_mask, context, mol_shape
         #get the node 
-        h_dims = dims - self.n_dims
+        h_dims = dims - self.n_dims             # h_dims = 0 这个应该不是0，之前拼接过
         # to do put the edge into the dataloader part. 
-        edges = self.get_adj_matrix(n_nodes, bs)
-        edges = [x.to(xh.device) for x in edges]
+        edges = self.get_adj_matrix(n_nodes, bs)        # 构建节点的全连接矩阵
+        edges = [x.to(xh.device) for x in edges]                           # 但是节点序号映射到batch上方便区分batch内不同dataset的节点
 
         node_mask = node_mask.view(bs*n_nodes, 1)
         edge_mask = edge_mask.view(bs*n_nodes*n_nodes, 1)
-        xh = xh.view(bs*n_nodes, -1).clone() * node_mask
-        x = xh[:, 0:self.n_dims].clone()
-        if h_dims == 0:
+        xh = xh.view(bs*n_nodes, -1).clone() * node_mask     
+        x = xh[:, 0:self.n_dims].clone()                    # self.n_dims = 3
+        if h_dims == 0:                                     # 应该是走这个的
             h = torch.ones(bs*n_nodes, 1).to(xh.device)
         else:
             h = xh[:, self.n_dims:].clone()
 
-        if self.condition_time:
+        if self.condition_time:                             # True 使用时间条件的化就要将t显式拼接进去
             if np.prod(t.size()) == 1:
                 # t is the same for all elements in batch.
                 h_time = torch.empty_like(h[:, 0:1]).fill_(t.item())
@@ -73,21 +77,21 @@ class EGNN_dynamics_QM9(nn.Module):
                 h_time = h_time.view(bs * n_nodes, 1)
             h = torch.cat([h, h_time], dim=1)
 
-        if context is not None:
+        if context is not None:                             # 这里是支持上下文条件的，但是当前还没有使用
             # We're conditioning, awesome!
             context = context.view(bs*n_nodes, self.context_node_nf)
             h = torch.cat([h, context], dim=1)
 
-        if self.mode == 'egnn_dynamics':
-            h_final, x_final = self.egnn(h, x, edges, node_mask=node_mask, edge_mask=edge_mask)
+        if self.mode == 'egnn_dynamics':                    # 这里是通过index的方式将v--->x（v是一个dataset一个的）
+            h_final, x_final = self.egnn(h, x, edges, node_mask=node_mask, edge_mask=edge_mask) #
             if mol_shape is not None:
-                x_final = x_final.view(bs, n_nodes, -1)
+                x_final = x_final.view(bs, n_nodes, -1)     # 
                 x = x.view(bs, n_nodes, -1)
                 x_final[:, mol_shape:, :] = x[:, mol_shape:, :]
                 x_final = x_final.view(bs*n_nodes, -1)
                 x = x.view(bs*n_nodes, -1)
-            vel = (x_final - x) * node_mask  # This masking operation is redundant but just in case
-        elif self.mode == 'gnn_dynamics':
+            vel = (x_final - x) * node_mask     # This masking operation is redundant but just in case
+        elif self.mode == 'gnn_dynamics':       # 没使用这个
             xh = torch.cat([x, h], dim=1)
             output = self.gnn(xh, edges, node_mask=node_mask)
             vel = output[:, 0:3] * node_mask
@@ -102,7 +106,7 @@ class EGNN_dynamics_QM9(nn.Module):
 
         if self.condition_time:
             # Slice off last dimension which represented time.
-            h_final = h_final[:, :-1]
+            h_final = h_final[:, :-1]               # 这样切片是排除了最后一列（时间维度）
 
         vel = vel.view(bs, n_nodes, -1)
 
@@ -121,6 +125,8 @@ class EGNN_dynamics_QM9(nn.Module):
             h_final = h_final.view(bs, n_nodes, -1)
             return torch.cat([vel, h_final], dim=2)
 
+
+# 为n_nodes和batch_size缓存邻接矩阵
     def get_adj_matrix(self, n_nodes, batch_size):
         if n_nodes in self._edges_dict:
             edges_dic_b = self._edges_dict[n_nodes]
@@ -131,10 +137,10 @@ class EGNN_dynamics_QM9(nn.Module):
                 rows, cols = [], []
                 for batch_idx in range(batch_size):
                     for i in range(n_nodes):
-                        for j in range(n_nodes):
-                            rows.append(i + batch_idx * n_nodes)
-                            cols.append(j + batch_idx * n_nodes)
-                edges = [torch.LongTensor(rows),
+                        for j in range(n_nodes):                          # batch_size=2  n_nodes=3
+                            rows.append(i + batch_idx * n_nodes)          # rows = [0,0,0,1,1,1,2,2,2, 3,3,3,4,4,4,5,5,5]   
+                            cols.append(j + batch_idx * n_nodes)          # cols = [0,1,2,0,1,2,0,1,2, 3,4,5,3,4,5,3,4,5]      
+                edges = [torch.LongTensor(rows),                                           
                          torch.LongTensor(cols)]
                 edges_dic_b[batch_size] = edges
                 return edges
