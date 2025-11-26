@@ -6,5 +6,5 @@ max_epochs: 40
 gradient_clip_val: 4
 log_every_n_steps: 4
 num_sanity_val_steps: 0
-default_root_dir: /home/qiangbo/molgen/3D_logs
+default_root_dir: /home/smileknight/learn_models/HierDiff/first_try
 accumulate_grad_batches: 1

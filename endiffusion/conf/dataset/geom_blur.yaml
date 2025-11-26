@@ -1,16 +1,17 @@
 _target_: dataset.geom_data.GEOM_data
 name: "geom_drug"
 args:
-  data_name: GEOM_drug
+  data_name: PDBbind_cond
   node_coarse_type: prop
   #feature_size: 8
   #feature_size: 4
-  vocab_path: dataset/vocab.txt
-  vocab_fp_path_elem: dataset/atom_embed.csv
-  vocab_fp_path_prop: dataset/vocab_blur_fps_updated.csv
-  data_dir: data/GEOM_drugs_trees_blur_correct_adj
+  vocab_path: /home/smileknight/learn_models/HierDiff/dataset/vocab.txt
+  vocab_fp_path_elem: /home/smileknight/learn_models/HierDiff/dataset/atom_embed.csv
+  vocab_fp_path_prop: /home/smileknight/learn_models/HierDiff/dataset/vocab_blur_fps_updated.csv
+  data_dir: /home/smileknight/data/Hierdiff
 
   dataloader_config:
-    batch_size: 16
-    num_workers: 16
+    batch_size: 4
+    
+    num_workers: 8
     pin_memory: True

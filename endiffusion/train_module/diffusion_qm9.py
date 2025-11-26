@@ -791,20 +791,77 @@ class DiffusionQM9(pl.LightningModule):
 
 
 # lightning中的训练管理部分（输出loss之类的）
-    def _gather_result(self, result):
+    def _gather_result(self, outputs):
         # collect steps
-        result = {
-            key: torch.cat([x[key] for x in result])
-            if len(result[0][key].shape) > 0
-            else torch.tensor([x[key] for x in result]).to(result[0][key])
-            for key in result[0].keys()
-        }
-        # collect machines
-        result = {
-            key: torch.cat(list(self.all_gather(result[key])))
-            for key in result.keys()
-        }
-        return result
+
+        # result = {
+        #     key: torch.cat([x[key] for x in result])
+        #     if len(result[0][key].shape) > 0
+        #     else torch.tensor([x[key] for x in result]).to(result[0][key])
+        #     for key in result[0].keys()
+        # }
+        # # collect machines
+        # result = {
+        #     key: torch.cat(list(self.all_gather(result[key])))
+        #     for key in result.keys()
+        # }
+        # return result
+        if isinstance(outputs, list):
+            # 假设每个 step 返回结构一致，比如 {"loss": tensor(...), ...}
+            first = outputs[0]
+            merged = {}
+            for key in first.keys():
+                vals = [o[key] for o in outputs]
+
+                # 只处理 tensor 的情况，非 tensor 的你可以按需要扩展
+                if torch.is_tensor(vals[0]):
+                    # 先 detach 掉，避免梯度乱传
+                    vals = [v.detach() for v in vals]
+                    # 标量（0-d）统一升成 1-d，防止 cat 报错
+                    vals = [v.unsqueeze(0) if v.dim() == 0 else v for v in vals]
+                    # 在当前 rank 内把所有 batch 拼在一起 -> [N, ...]
+                    merged[key] = torch.cat(vals, dim=0)
+                else:
+                    # 如果有 list / float 等其它类型，你可以选择直接收集成 list
+                    merged[key] = vals
+
+            result = merged
+        else:
+            # 如果已经是 dict，就直接用
+            result = outputs
+
+        # 2. 再在「多卡之间」做 all_gather
+        # 单卡 world_size=1 时，不需要 all_gather
+        world_size = getattr(self.trainer, "world_size", 1)
+        if world_size <= 1:
+            return result
+
+        gathered = {}
+        for key, value in result.items():
+            if not torch.is_tensor(value):
+                gathered[key] = value
+                continue
+
+            # 保证至少 1 维
+            if value.dim() == 0:
+                value = value.unsqueeze(0)
+
+            # Lightning 的 all_gather 通常返回一个可迭代对象（每个 rank 一个 tensor）
+            parts = list(self.all_gather(value))
+
+            # 再保险一次：把 0-d 提升到 1-d
+            parts = [p.unsqueeze(0) if p.dim() == 0 else p for p in parts]
+            gathered[key] = torch.cat(parts, dim=0)
+
+        return gathered
+
+
+
+
+
+
+
+
     
     def _compute_metrics(self,result):
         #a function used for get on epoch end metrics.
@@ -812,12 +869,12 @@ class DiffusionQM9(pl.LightningModule):
         mean_loss = out_loss.mean()
         return {'loss': mean_loss}
     
-    def training_step(self, batch, batch_idx):                          # 这个是lightning调用训练的入口
+    def training_step(self, batch, batch_idx):                              # 这个是lightning调用训练的入口
         re = self.forward(batch)
         self.log("train_loss",re["loss"],on_epoch=True,prog_bar=True)   # prog_bar进度条显式，on_epoch在epoch末计算平均值
         return re["loss"]
     
-    def validation_step(self, batch, batch_idx):                        # 在每个验证步骤时调用（不进行反向传播）
+    def validation_step(self, batch, batch_idx):                 # 在每个验证步骤时调用（不进行反向传播）
         re = self.forward(batch)
         return re
     
@@ -825,7 +882,7 @@ class DiffusionQM9(pl.LightningModule):
         re = self.forward(batch)
         return re
 
-    def validation_epoch_end(self, result):
+    def validation_epoch_end(self, result):                                # 用于多卡训练
         #return super().validation_epoch_end(outputs)
         metrics = self._compute_metrics(self._gather_result(result))
         self.log(

@@ -39,7 +39,8 @@ class mol_Tree_pos(data.Dataset):
         self.dataname = dataname
         self.mode = mode
         self.cwd = '../../../../../../../'
-        args.data_dir = os.path.join(self.cwd, args.data_dir)           # GEOM_drugs_trees_blur_correct_adj
+      # args.data_dir = os.path.join(self.cwd, args.data_dir)           # GEOM_drugs_trees_blur_correct_adj
+        
         self.args = args
         
         print(args)
@@ -54,6 +55,9 @@ class mol_Tree_pos(data.Dataset):
             self.datapath_list = os.listdir(self.args.data_dir)
             self.datapath_list = [p for p in self.datapath_list if p.startswith(split)]
 
+        elif dataname == 'PDBbind_cond':                              # PDBbind_cond
+            self.datapath_list = os.listdir(self.args.data_dir)
+            self.datapath_list = [p for p in self.datapath_list if p.startswith(split)]
         else:
             raise ValueError('dataname not supported')
         self.vocab = vocab
@@ -66,7 +70,9 @@ class mol_Tree_pos(data.Dataset):
             return len(self.datapath_list)
         elif self.dataname == 'crossdock_cond':
             return len(self.datapath_list)
-    
+        elif self.dataname == 'PDBbind_cond':              # PDBbind_cond
+            return len(self.datapath_list)
+
     def __getitem__(self, index):   # 呃，这里的内容还要再看一下                
         if self.dataname == 'crossdock':
             datapath = self.datapath_list[self.split[index]]
@@ -84,15 +90,31 @@ class mol_Tree_pos(data.Dataset):
         elif self.dataname == 'PDBbind_cond':                       # PDBbind_cond
             datapath = self.datapath_list[index]
             with open(os.path.join(self.args.data_dir, datapath), 'rb') as f:
-                tree, protein_data = pickle.load(f)
+                raw_obj = pickle.load(f)
+                #tree, protein_data = pickle.load(f)                # 后面应该是可以改成这样（如果按照正常处理方式的话）
 
 
-        if isinstance(tree, list):
-            random.shuffle(tree)
-            tree = tree[0]
-        for node in tree.nodes:                                     # 但是这个prop前半部分应该还是算作离散特征吧
-            if self.node_coarse_type == 'prop':                     # prop   下面是对dataframe的操作
-                fp_fix = np.array(self.vocab.fp_df.loc[node.smiles])                    #self.fp_df这里使用vocab的这个属性
+        # if isinstance(tree, list):
+        #     random.shuffle(tree)
+        #     tree = tree[0]
+                if isinstance(raw_obj, list):
+                    raw_obj = raw_obj[0]
+                if isinstance(raw_obj, tuple):
+                    tree, protein_data = raw_obj
+                else:
+                    tree = raw_obj
+                print(tree)
+
+        for node in tree.nodes:                                                         # 但是这个prop前半部分应该还是算作离散特征吧
+            if self.node_coarse_type == 'prop':                                         # prop   下面是对dataframe的操作
+                try:
+                    fp_fix = np.array(self.vocab.fp_df.loc[node.smiles])         # self.fp_df这里使用vocab的这个属性
+                except KeyError:
+                    print(f"SMILES {node.smiles} not found in vocabulary. Using zero vector.")
+                    fp_fix = np.zeros(self.vocab.fp_df.shape[1])
+
+
+                                                                                            # self.fp_df这里使用vocab的这个属性
                 contribute_TPSA = rdMolDescriptors._CalcTPSAContribs(tree.mol3D)        # tree此时就是读取的ligand mol文件 这里是计算了每个原子的贡献
                 contribute_ASA = rdMolDescriptors._CalcLabuteASAContribs(tree.mol3D)    # ASA分子外表面可接触面积，TPSA是计算极性表面积的
                 tpsa = sum([contribute_TPSA[i] for i in node.clique])/10                # 缩放归一化
@@ -100,6 +122,7 @@ class mol_Tree_pos(data.Dataset):
                 node.fp = np.concatenate((np.array([node.hbd]), fp_fix, np.array([tpsa]), np.array([asa])))    #拼接tpsa, asa, hbd和fp_fix
             elif self.node_coarse_type == 'elem':
                 node.fp = fp_fix
+        
         feature_tensor = []
         pos_tensor = []
         for node in tree.nodes:
@@ -110,11 +133,11 @@ class mol_Tree_pos(data.Dataset):
             pos_tensor.append(torch.tensor(node.pos))
         feature_tensor = torch.stack(feature_tensor)
         pos_tensor = torch.stack(pos_tensor)
-        if self.dataname != "crossdock_cond":
+        if self.dataname == "crossdock_cond":
             return {'feat': feature_tensor, 'position': pos_tensor, 'adj_matrix': tree.adj_matrix, 'context': context}
         
         
-        else:                                                                           # 走crossdock_cond时按照下面的操作
+        else:                                                                           # 走crossdock_cond时按照下面的操作（这里隐式使用PDBbindc_cond的数据也采用这个方法）
             protein_feat = protein_data["residue_type"]
             protein_pos = np.array(protein_data["coord"])
             protein_feat = torch.tensor([RESIDUE_LIST.index(x) + 1 for x in protein_feat])

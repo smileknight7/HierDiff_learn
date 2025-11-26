@@ -36,7 +36,7 @@ class GEOM_data(LightningDataModule):
         vocab = Vocab(vocab, fp_df=pd.read_csv(vocab_fp_path, index_col=0))
         whole_dataset = mol_Tree_pos(args = args, dataname=args.data_name, vocab=vocab, split="train")
         torch.manual_seed(2022)
-        train_size, valid_size = int(len(whole_dataset) * 0.9), int(len(whole_dataset) * 0.1)    #int是向下取整，所以这里将余数作为test_size
+        train_size, valid_size = int(len(whole_dataset) * 0.5), int(len(whole_dataset) * 0.5)    #int是向下取整，所以这里将余数作为test_size
         test_size = len(whole_dataset) - train_size - valid_size                
         dataset_list = torch.utils.data.random_split(whole_dataset, [train_size, valid_size, test_size])
         self.dataloader_train = DataLoader(dataset_list[0], **args.dataloader_config, collate_fn=lambda batch: PadCollate(batch, args))

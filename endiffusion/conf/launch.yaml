@@ -10,7 +10,7 @@ defaults:
   - callbacks: [checkpoint, lr_monitor]
   - logging: wandb
   - mode: debug  # (debug / run, enable logging) python train.py +mode=run +logging=csv
-  - trainer: default
+  - trainer: single
   - override hydra/job_logging: colorlog
   - override hydra/hydra_logging: colorlog
 

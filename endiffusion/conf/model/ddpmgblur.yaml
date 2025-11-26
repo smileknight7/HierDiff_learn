@@ -1,6 +1,6 @@
 _target_: train_module.diffusion_qm9.DiffusionQM9
 cfg:
-  pocket: False
+  pocket: True
   node_coarse_type: prop
   #choose between prop | elem
   loss_type: 'vlb'
